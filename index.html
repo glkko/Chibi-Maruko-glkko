@@ -121,11 +121,17 @@
             margin-bottom: -8px;
             border: none;
         }
-        video {
+        video, #webcam-overlay {
+            position: absolute;
+            inset: 0;
             width: 100%;
             height: 100%;
             object-fit: cover;
             transform: scaleX(-1);
+        }
+        #webcam-overlay {
+            pointer-events: none;
+            z-index: 1;
         }
         .cam-toggle-btn {
             font-family: 'Cinzel', serif;
@@ -248,6 +254,7 @@
         <div id="webcam-wrapper">
             <div id="webcam-container">
                 <video id="webcam" autoplay playsinline muted></video>
+                <canvas id="webcam-overlay" width="176" height="132"></canvas>
                 <button id="cam-retry-btn">📷 开启摄像头</button>
             </div>
             <button class="cam-toggle-btn" id="toggle-cam">HIDE CAMERA</button>
@@ -1092,38 +1099,83 @@
         }
 
         // ============================================================
-        // 双手手势分类与识别 (numHands: 2)
+        // 双手手势分类与识别 (旋转不变距离判定 + 640x480 高清识别 + 实时骨骼可视化)
         // ============================================================
-        function classifySingleHand(lm) {
-            const indexUp = lm[8].y < lm[6].y;
-            const midUp   = lm[12].y < lm[10].y;
-            const ringUp  = lm[16].y < lm[14].y;
-            const pinkyUp = lm[20].y < lm[18].y;
-            const count = [indexUp, midUp, ringUp, pinkyUp].filter(Boolean).length;
+        const HAND_LABELS = {
+            FIST: '✊握拳',
+            ONE: '☝️1指',
+            TWO: '✌️2指',
+            THREE: '👌3指',
+            OPEN_PALM: '🖐️张开',
+            OTHER: '✋其他'
+        };
 
-            const handScale = Math.max(
-                Math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y),
-                0.06
-            );
+        const HAND_CONNECTIONS = [
+            [0,1],[1,2],[2,3],[3,4],
+            [0,5],[5,6],[6,7],[7,8],
+            [5,9],[9,10],[10,11],[11,12],
+            [9,13],[13,14],[14,15],[15,16],
+            [13,17],[17,18],[18,19],[19,20],[0,17]
+        ];
+
+        function dist2D(a, b) {
+            return Math.hypot(a.x - b.x, a.y - b.y);
+        }
+
+        // 旋转无关的手指伸展判定：结合手腕距离比值，手歪着/倾斜也能准确识别
+        function isFingerExtended(lm, tipIdx, pipIdx, mcpIdx) {
+            const wrist = lm[0];
+            const tip = lm[tipIdx];
+            const pip = lm[pipIdx];
+            const mcp = lm[mcpIdx];
+            const dTip = dist2D(tip, wrist);
+            const dPip = dist2D(pip, wrist);
+            const dMcp = dist2D(mcp, wrist);
+            return dTip > dPip * 1.12 && dTip > dMcp * 1.30;
+        }
+
+        // 宽松握拳判定：4 指指尖均明显收拢靠近掌心/指节
+        function isFingerCurled(lm, tipIdx, pipIdx, mcpIdx) {
+            const wrist = lm[0];
+            const dTip = dist2D(lm[tipIdx], wrist);
+            const dPip = dist2D(lm[pipIdx], wrist);
+            const dMcp = dist2D(lm[mcpIdx], wrist);
+            return dTip < dPip * 1.16 || dTip < dMcp * 1.22;
+        }
+
+        function classifySingleHand(lm) {
+            const indexExt = isFingerExtended(lm, 8, 6, 5);
+            const midExt   = isFingerExtended(lm, 12, 10, 9);
+            const ringExt  = isFingerExtended(lm, 16, 14, 13);
+            const pinkyExt = isFingerExtended(lm, 20, 18, 17);
+            const extendedCount = [indexExt, midExt, ringExt, pinkyExt].filter(Boolean).length;
+
+            const allCurled =
+                isFingerCurled(lm, 8, 6, 5) &&
+                isFingerCurled(lm, 12, 10, 9) &&
+                isFingerCurled(lm, 16, 14, 13) &&
+                isFingerCurled(lm, 20, 18, 17);
+
+            const handScale = Math.max(dist2D(lm[9], lm[0]), 0.05);
 
             let type = 'OTHER';
-            if (indexUp && midUp && ringUp && pinkyUp) {
-                type = 'OPEN_PALM';
-            } else if (!indexUp && midUp && ringUp && pinkyUp) {
-                type = 'THREE'; // 中指 + 无名指 + 小指
-            } else if (indexUp && midUp && ringUp && !pinkyUp) {
-                type = 'THREE'; // 兼容常见三指
-            } else if (indexUp && midUp && !ringUp && !pinkyUp) {
-                type = 'TWO';   // 食指 + 中指
-            } else if (indexUp && !midUp && !ringUp && !pinkyUp) {
-                type = 'ONE';   // 单独食指
-            } else if (count === 0) {
-                type = 'FIST';  // 握拳
+            if (extendedCount === 0 || allCurled) {
+                type = 'FIST';      // 握拳
+            } else if (indexExt && midExt && ringExt && pinkyExt) {
+                type = 'OPEN_PALM'; // 手掌张开
+            } else if (!indexExt && midExt && ringExt && pinkyExt) {
+                type = 'THREE';     // 中指 + 无名指 + 小指
+            } else if (indexExt && midExt && ringExt && !pinkyExt) {
+                type = 'THREE';     // 兼容常见三指
+            } else if (indexExt && midExt && !ringExt && !pinkyExt) {
+                type = 'TWO';       // 食指 + 中指
+            } else if (indexExt && !midExt && !ringExt && !pinkyExt) {
+                type = 'ONE';       // 单独食指
             }
 
             return {
                 type,
-                count,
+                extendedCount,
                 lm,
                 handScale,
                 center: { x: lm[9].x, y: lm[9].y },
@@ -1133,15 +1185,46 @@
             };
         }
 
-        // 判断双手是否“掌心合十”（双手伸直并紧贴在一起）
+        // 判断双手是否“掌心合十”（双手靠得很近且手指朝上非握拳、非双食指）
         function isPalmsTogether(h0, h1) {
-            if (h0.count < 2 || h1.count < 2) return false;
+            if (h0.type === 'FIST' || h1.type === 'FIST') return false;
+            if (h0.type === 'ONE' && h1.type === 'ONE') return false;
+            if (h0.extendedCount < 2 && h1.extendedCount < 2) return false;
             const avgScale = (h0.handScale + h1.handScale) * 0.5;
-            const palmDist  = Math.hypot(h0.center.x - h1.center.x, h0.center.y - h1.center.y);
-            const tipDist   = Math.hypot(h0.middleTip.x - h1.middleTip.x, h0.middleTip.y - h1.middleTip.y);
-            const wristDist = Math.hypot(h0.wrist.x - h1.wrist.x, h0.wrist.y - h1.wrist.y);
-            const pointingUp = (h0.middleTip.y < h0.wrist.y) && (h1.middleTip.y < h1.wrist.y);
-            return pointingUp && palmDist < avgScale * 1.05 && tipDist < avgScale * 1.05 && wristDist < avgScale * 1.3;
+            const palmDist  = dist2D(h0.center, h1.center);
+            const tipDist   = dist2D(h0.middleTip, h1.middleTip);
+            const wristDist = dist2D(h0.wrist, h1.wrist);
+            const pointingUp = (h0.middleTip.y < h0.wrist.y + 0.05) && (h1.middleTip.y < h1.wrist.y + 0.05);
+            return pointingUp && palmDist < avgScale * 1.25 && tipDist < avgScale * 1.30 && wristDist < avgScale * 1.45;
+        }
+
+        const overlayCanvas = document.getElementById('webcam-overlay');
+        const overlayCtx = overlayCanvas.getContext('2d');
+
+        function drawHandOverlay(landmarksList) {
+            const w = overlayCanvas.width;
+            const h = overlayCanvas.height;
+            overlayCtx.clearRect(0, 0, w, h);
+            if (!landmarksList || landmarksList.length === 0) return;
+
+            const colors = ['#4ade80', '#60a5fa'];
+            landmarksList.forEach((lm, hi) => {
+                const col = colors[hi % colors.length];
+                overlayCtx.strokeStyle = col;
+                overlayCtx.lineWidth = 1.6;
+                for (const [a, b] of HAND_CONNECTIONS) {
+                    overlayCtx.beginPath();
+                    overlayCtx.moveTo(lm[a].x * w, lm[a].y * h);
+                    overlayCtx.lineTo(lm[b].x * w, lm[b].y * h);
+                    overlayCtx.stroke();
+                }
+                overlayCtx.fillStyle = '#ffffff';
+                for (let i = 0; i < lm.length; i++) {
+                    overlayCtx.beginPath();
+                    overlayCtx.arc(lm[i].x * w, lm[i].y * h, 2, 0, Math.PI * 2);
+                    overlayCtx.fill();
+                }
+            });
         }
 
         const camRetryBtn = document.getElementById('cam-retry-btn');
@@ -1211,7 +1294,7 @@
                     webcam.srcObject.getTracks().forEach(t => t.stop());
                 }
                 const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+                    video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
                     audio: false
                 });
                 webcam.srcObject = stream;
@@ -1267,11 +1350,14 @@
                 if (!modelBytes) throw new Error('模型下载失败');
 
                 setModelStage('正在初始化手势引擎...');
-                // 使用稳定高效的 WASM SIMD CPU 引擎，全平台一次加载成功，避免 GPU 失败导致的二次重复下载
+                // 降低检测阈值至 0.35，大幅提升双手同时识别与握拳/合十检测灵敏度
                 handLandmarker = await HandLandmarker.createFromOptions(vision, {
                     baseOptions: { modelAssetBuffer: modelBytes, delegate: 'CPU' },
                     runningMode: 'VIDEO',
-                    numHands: 2
+                    numHands: 2,
+                    minHandDetectionConfidence: 0.35,
+                    minHandPresenceConfidence: 0.35,
+                    minTrackingConfidence: 0.35
                 });
 
                 modelReady = true;
@@ -1288,20 +1374,41 @@
             loadHandModel();
         }
 
+        let lastVideoTime = -1;
+        let lastDetectTime = 0;
+        let pendingGesture = '';
+        let pendingFrames = 0;
+
         function predict() {
             const now = performance.now();
-            if (handLandmarker && webcam && webcam.readyState >= 2) {
+            if (handLandmarker && webcam && webcam.readyState >= 2 &&
+                webcam.currentTime !== lastVideoTime && (now - lastDetectTime) >= 40) {
+                lastVideoTime = webcam.currentTime;
+                lastDetectTime = now;
+
                 const results = handLandmarker.detectForVideo(webcam, now);
                 const landmarksList = results.landmarks || [];
                 const handCount = landmarksList.length;
 
-                if (handCount === 0) handsCountEl.textContent = '双手未检测';
-                else if (handCount === 1) handsCountEl.textContent = '已检测 1 只手（需双手组合）';
-                else handsCountEl.textContent = '已检测双手 ✓';
+                drawHandOverlay(landmarksList);
 
-                if (handCount >= 2) {
+                if (handCount === 0) {
+                    handsCountEl.textContent = '双手未检测';
+                    pendingGesture = '';
+                    pendingFrames = 0;
+                } else if (handCount === 1) {
+                    const h0 = classifySingleHand(landmarksList[0]);
+                    handsCountEl.textContent = `单手: ${HAND_LABELS[h0.type] || '✋'}（请举起双手）`;
+                    pendingGesture = '';
+                    pendingFrames = 0;
+                } else {
                     const h0 = classifySingleHand(landmarksList[0]);
                     const h1 = classifySingleHand(landmarksList[1]);
+                    const palms = isPalmsTogether(h0, h1);
+                    handsCountEl.textContent = palms
+                        ? '双手: 🙏掌心合十'
+                        : `双手: ${HAND_LABELS[h0.type]} + ${HAND_LABELS[h1.type]}`;
+
                     let g = '';
 
                     // 1. “主角”手势：两只手的食指举起来 -> Glkko（跟随两只手的中指同方向移动）
@@ -1313,7 +1420,7 @@
                         targetGroupY = Math.max(-14, Math.min(14, (0.5 - avgMidY) * 44));
                     }
                     // 2. 双手掌心合十 -> 樱桃小丸子微微有规律晃动脑袋
-                    else if (isPalmsTogether(h0, h1)) {
+                    else if (palms) {
                         g = 'MARUKO_SWAY';
                     }
                     // 3. 两只手手掌张开（分开）-> 粒子散开（约 2% 彩色淡淡闪光）
@@ -1324,8 +1431,8 @@
                     else if (h0.type === 'FIST' && h1.type === 'FIST') {
                         g = 'MARUKO';
                         if (prevFistCenters) {
-                            const d0 = Math.hypot(h0.center.x - prevFistCenters[0].x, h0.center.y - prevFistCenters[0].y);
-                            const d1 = Math.hypot(h1.center.x - prevFistCenters[1].x, h1.center.y - prevFistCenters[1].y);
+                            const d0 = dist2D(h0.center, prevFistCenters[0]);
+                            const d1 = dist2D(h1.center, prevFistCenters[1]);
                             if (d0 > d1 + 0.008 && d0 > 0.012) movingFistIndex = 0;
                             else if (d1 > d0 + 0.008 && d1 > 0.012) movingFistIndex = 1;
                         }
@@ -1345,8 +1452,22 @@
                         else if (actionHand.type === 'THREE') g = '3';
                     }
 
+                    // 2 帧轻防抖（约 80ms），避免手势切换瞬间误闪
                     if (g && g !== lastGesture) {
-                        switchMode(g);
+                        if (g === pendingGesture) {
+                            pendingFrames++;
+                            if (pendingFrames >= 2) {
+                                switchMode(g);
+                                pendingGesture = '';
+                                pendingFrames = 0;
+                            }
+                        } else {
+                            pendingGesture = g;
+                            pendingFrames = 1;
+                        }
+                    } else {
+                        pendingGesture = '';
+                        pendingFrames = 0;
                     }
                 }
             }
