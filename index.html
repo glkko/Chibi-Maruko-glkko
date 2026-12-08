@@ -4,9 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Glkko · 樱桃小丸子双手手势粒子</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Playfair+Display:wght@700&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <!-- 使用国内可直连字体镜像，避免无代理环境下字体请求卡顿 -->
+    <link href="https://fonts.loli.net/css2?family=Cinzel:wght@400;700&family=Playfair+Display:wght@700&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
 
     <style>
         :root {
@@ -271,6 +270,8 @@
     <script type="module">
         async function loadThree() {
             const urls = [
+                'https://fastly.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
+                'https://gcore.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
                 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
                 'https://unpkg.com/three@0.160.0/build/three.module.js',
                 './libs/three.module.js'
@@ -283,6 +284,8 @@
 
         async function loadVisionModule() {
             const urls = [
+                'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
+                'https://gcore.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
                 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
                 'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
                 './libs/tasks-vision.js'
@@ -1205,10 +1208,11 @@
                     : source.replace('/vision_bundle.mjs', '/wasm');
 
                 const vision = await FilesetResolver.forVisionTasks(wasmBase);
+                // 优先加载同仓库内的 ./hand_landmarker.task（国内无代理直接可用），失败再回退官方源
                 const modelUrls = [
-                    'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
                     './hand_landmarker.task',
-                    './libs/hand_landmarker.task'
+                    './libs/hand_landmarker.task',
+                    'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
                 ];
                 let created = null;
                 for (const modelAssetPath of modelUrls) {
@@ -1481,17 +1485,16 @@
             renderer.render(scene, camera);
         }
 
-        if (document.fonts && document.fonts.ready) {
-            document.fonts.ready.catch(() => {}).finally(async () => {
-                await initThree();
-                initVision();
-                animate();
-            });
-        } else {
+        // 最多等待 700ms 字体加载，避免无代理网络下阻塞启动
+        const waitFonts = (document.fonts && document.fonts.ready)
+            ? Promise.race([document.fonts.ready.catch(() => {}), new Promise(r => setTimeout(r, 700))])
+            : Promise.resolve();
+
+        waitFonts.finally(async () => {
             await initThree();
             initVision();
             animate();
-        }
+        });
     </script>
 </body>
 </html>
