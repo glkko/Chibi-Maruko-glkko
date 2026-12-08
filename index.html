@@ -1148,6 +1148,7 @@
         let predictStarted = false;
         let cameraReady = false;
         let modelReady = false;
+        let modelStageText = '正在加载手势引擎...';
 
         function refreshVisionStatus() {
             if (cameraReady && modelReady) {
@@ -1157,8 +1158,44 @@
                     predict();
                 }
             } else if (cameraReady && !modelReady) {
-                setStatus('摄像头已开启，正在加载手势模型...');
+                setStatus(`摄像头已开启，${modelStageText}`);
+            } else if (!cameraReady && !modelReady) {
+                setStatus(modelStageText);
             }
+        }
+
+        function setModelStage(text) {
+            modelStageText = text;
+            refreshVisionStatus();
+        }
+
+        // 带实时百分比进度的模型单次下载（避免重复下载，让加载进度清晰可见）
+        async function fetchModelBufferWithProgress(url) {
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const total = Number(resp.headers.get('content-length')) || 7819105;
+            if (!resp.body || !resp.body.getReader) {
+                const buf = await resp.arrayBuffer();
+                return new Uint8Array(buf);
+            }
+            const reader = resp.body.getReader();
+            const chunks = [];
+            let loaded = 0;
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                chunks.push(value);
+                loaded += value.byteLength;
+                const pct = Math.min(99, Math.round((loaded / total) * 100));
+                setModelStage(`正在下载手势模型 ${pct}%...`);
+            }
+            const merged = new Uint8Array(loaded);
+            let offset = 0;
+            for (const c of chunks) {
+                merged.set(c, offset);
+                offset += c.byteLength;
+            }
+            return merged;
         }
 
         async function startCamera() {
@@ -1203,7 +1240,7 @@
 
         async function loadHandModel() {
             try {
-                if (cameraReady) setStatus('摄像头已开启，正在加载手势引擎...');
+                setModelStage('正在加载手势引擎...');
                 const { mod, source } = await loadVisionModule();
                 const { FilesetResolver, HandLandmarker } = mod;
 
@@ -1212,40 +1249,36 @@
                     : source.replace('/vision_bundle.mjs', '/wasm');
 
                 const vision = await FilesetResolver.forVisionTasks(wasmBase);
-                if (cameraReady) setStatus('摄像头已开启，正在加载手势模型(7.5MB)...');
-                // 优先加载同仓库内的 ./hand_landmarker.task（国内无代理直接可用），失败再回退官方源
+
+                // 只下载一次模型文件，并实时显示下载百分比进度
                 const modelUrls = [
                     './hand_landmarker.task',
                     './libs/hand_landmarker.task',
                     'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
                 ];
-                let created = null;
-                for (const modelAssetPath of modelUrls) {
+                let modelBytes = null;
+                for (const url of modelUrls) {
                     try {
-                        created = await HandLandmarker.createFromOptions(vision, {
-                            baseOptions: { modelAssetPath, delegate: 'GPU' },
-                            runningMode: 'VIDEO',
-                            numHands: 2
-                        });
+                        setModelStage('正在下载手势模型 0%...');
+                        modelBytes = await fetchModelBufferWithProgress(url);
                         break;
-                    } catch (_) {
-                        try {
-                            created = await HandLandmarker.createFromOptions(vision, {
-                                baseOptions: { modelAssetPath, delegate: 'CPU' },
-                                runningMode: 'VIDEO',
-                                numHands: 2
-                            });
-                            break;
-                        } catch (_) {}
-                    }
+                    } catch (_) {}
                 }
-                if (!created) throw new Error('模型下载失败');
-                handLandmarker = created;
+                if (!modelBytes) throw new Error('模型下载失败');
+
+                setModelStage('正在初始化手势引擎...');
+                // 使用稳定高效的 WASM SIMD CPU 引擎，全平台一次加载成功，避免 GPU 失败导致的二次重复下载
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: { modelAssetBuffer: modelBytes, delegate: 'CPU' },
+                    runningMode: 'VIDEO',
+                    numHands: 2
+                });
+
                 modelReady = true;
                 refreshVisionStatus();
             } catch (e) {
                 console.warn('Model init warning:', e);
-                setStatus('手势模型加载失败（需可访问外网，或用右下角按钮体验）', 'warn');
+                setStatus('手势模型加载失败（可刷新重试，或先用右下角按钮体验）', 'warn');
             }
         }
 
