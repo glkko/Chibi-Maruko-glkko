@@ -269,12 +269,13 @@
 
     <script type="module">
         async function loadThree() {
+            // 优先使用同域 ./libs/（无代理零外部 CDN 依赖），不存在时再回退公网 CDN
             const urls = [
+                './libs/three.module.js',
                 'https://fastly.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
                 'https://gcore.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
                 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
-                'https://unpkg.com/three@0.160.0/build/three.module.js',
-                './libs/three.module.js'
+                'https://unpkg.com/three@0.160.0/build/three.module.js'
             ];
             for (const url of urls) {
                 try { return await import(url); } catch (_) {}
@@ -283,12 +284,14 @@
         }
 
         async function loadVisionModule() {
+            // 优先使用同域 ./libs/vision_bundle.mjs（彻底摆脱国内访问 jsDelivr/Google 失败问题）
             const urls = [
+                './libs/vision_bundle.mjs',
+                './libs/tasks-vision.js',
                 'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
                 'https://gcore.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
                 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
-                'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
-                './libs/tasks-vision.js'
+                'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
             ];
             for (const url of urls) {
                 try {
@@ -1200,6 +1203,7 @@
 
         async function loadHandModel() {
             try {
+                if (cameraReady) setStatus('摄像头已开启，正在加载手势引擎...');
                 const { mod, source } = await loadVisionModule();
                 const { FilesetResolver, HandLandmarker } = mod;
 
@@ -1208,6 +1212,7 @@
                     : source.replace('/vision_bundle.mjs', '/wasm');
 
                 const vision = await FilesetResolver.forVisionTasks(wasmBase);
+                if (cameraReady) setStatus('摄像头已开启，正在加载手势模型(7.5MB)...');
                 // 优先加载同仓库内的 ./hand_landmarker.task（国内无代理直接可用），失败再回退官方源
                 const modelUrls = [
                     './hand_landmarker.task',
