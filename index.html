@@ -94,6 +94,27 @@
             overflow: hidden;
             background: #000;
             transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+        }
+        #cam-retry-btn {
+            position: absolute;
+            inset: 0;
+            margin: auto;
+            width: 124px;
+            height: 32px;
+            background: rgba(37, 99, 235, 0.85);
+            color: #fff;
+            border: 1px solid rgba(147, 197, 253, 0.7);
+            border-radius: 999px;
+            font-size: 12px;
+            cursor: pointer;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 2;
+        }
+        #cam-retry-btn.show {
+            display: flex;
         }
         #webcam-wrapper.hidden #webcam-container {
             height: 0;
@@ -228,6 +249,7 @@
         <div id="webcam-wrapper">
             <div id="webcam-container">
                 <video id="webcam" autoplay playsinline muted></video>
+                <button id="cam-retry-btn">📷 开启摄像头</button>
             </div>
             <button class="cam-toggle-btn" id="toggle-cam">HIDE CAMERA</button>
         </div>
@@ -1116,9 +1138,65 @@
             return pointingUp && palmDist < avgScale * 1.05 && tipDist < avgScale * 1.05 && wristDist < avgScale * 1.3;
         }
 
-        async function initVision() {
+        const camRetryBtn = document.getElementById('cam-retry-btn');
+        let predictStarted = false;
+        let cameraReady = false;
+        let modelReady = false;
+
+        function refreshVisionStatus() {
+            if (cameraReady && modelReady) {
+                setStatus('双手手势识别已就绪', 'ready');
+                if (!predictStarted) {
+                    predictStarted = true;
+                    predict();
+                }
+            } else if (cameraReady && !modelReady) {
+                setStatus('摄像头已开启，正在加载手势模型...');
+            }
+        }
+
+        async function startCamera() {
+            camRetryBtn.classList.remove('show');
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                setStatus('当前浏览器不支持摄像头（请使用 HTTPS 或系统浏览器打开）', 'warn');
+                return false;
+            }
             try {
-                setStatus('正在加载双手手势模型...');
+                setStatus('正在请求摄像头权限...');
+                webcam = document.getElementById('webcam');
+                if (webcam.srcObject) {
+                    webcam.srcObject.getTracks().forEach(t => t.stop());
+                }
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+                    audio: false
+                });
+                webcam.srcObject = stream;
+                await webcam.play().catch(() => {});
+                cameraReady = true;
+                refreshVisionStatus();
+                return true;
+            } catch (e) {
+                console.warn('Camera error:', e);
+                cameraReady = false;
+                camRetryBtn.classList.add('show');
+                if (e.name === 'NotReadableError' || e.name === 'TrackStartError') {
+                    setStatus('摄像头被其他网页占用（请先关闭 localhost 等旧标签页，再点“开启摄像头”）', 'warn');
+                } else if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
+                    setStatus('摄像头权限未允许（请点地址栏左侧图标允许，再点“开启摄像头”）', 'warn');
+                } else if (e.name === 'NotFoundError') {
+                    setStatus('未检测到摄像头设备（可用右下角按钮体验全部效果）', 'warn');
+                } else {
+                    setStatus(`摄像头打开失败（${e.name || '未知错误'}），可点左下角重试`, 'warn');
+                }
+                return false;
+            }
+        }
+
+        camRetryBtn.onclick = () => startCamera();
+
+        async function loadHandModel() {
+            try {
                 const { mod, source } = await loadVisionModule();
                 const { FilesetResolver, HandLandmarker } = mod;
 
@@ -1129,6 +1207,7 @@
                 const vision = await FilesetResolver.forVisionTasks(wasmBase);
                 const modelUrls = [
                     'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+                    './hand_landmarker.task',
                     './libs/hand_landmarker.task'
                 ];
                 let created = null;
@@ -1153,24 +1232,18 @@
                 }
                 if (!created) throw new Error('模型下载失败');
                 handLandmarker = created;
-
-                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                    throw new Error('需要 localhost 或 HTTPS 才能调用摄像头');
-                }
-
-                webcam = document.getElementById('webcam');
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { width: 320, height: 240, facingMode: 'user' }
-                });
-                webcam.srcObject = stream;
-                webcam.onloadeddata = () => {
-                    setStatus('双手手势识别已就绪', 'ready');
-                    predict();
-                };
+                modelReady = true;
+                refreshVisionStatus();
             } catch (e) {
-                console.warn('Vision init warning:', e);
-                setStatus('摄像头未启用（可用右下角按钮体验全部效果）', 'warn');
+                console.warn('Model init warning:', e);
+                setStatus('手势模型加载失败（需可访问外网，或用右下角按钮体验）', 'warn');
             }
+        }
+
+        async function initVision() {
+            // 并行启动摄像头和手势模型，立刻亮出摄像头画面，不因模型下载阻塞
+            startCamera();
+            loadHandModel();
         }
 
         function predict() {
